@@ -8,7 +8,7 @@
 import type { WorkspaceBootstrapFile } from "../agents/workspace.js";
 import type { OpenClawConfig } from "../config/config.js";
 
-export type InternalHookEventType = "command" | "session" | "agent" | "gateway";
+export type InternalHookEventType = "command" | "session" | "agent" | "gateway" | "message";
 
 export type AgentBootstrapHookContext = {
   workspaceDir: string;
@@ -40,7 +40,17 @@ export interface InternalHookEvent {
   messages: string[];
 }
 
-export type InternalHookHandler = (event: InternalHookEvent) => Promise<void> | void;
+/**
+ * Result returned by hooks that can block processing
+ */
+export type InternalHookResult = {
+  /** If true, the event should be blocked from further processing */
+  block?: boolean;
+  /** Optional reason for blocking (for logging) */
+  reason?: string;
+} | void;
+
+export type InternalHookHandler = (event: InternalHookEvent) => Promise<InternalHookResult> | InternalHookResult;
 
 /** Registry of hook handlers by event key */
 const handlers = new Map<string, InternalHookHandler[]>();
@@ -118,21 +128,28 @@ export function getRegisteredEventKeys(): string[] {
  * Handlers are called in registration order. Errors are caught and logged
  * but don't prevent other handlers from running.
  *
+ * If any handler returns `{ block: true }`, processing stops immediately
+ * and the blocking result is returned to the caller.
+ *
  * @param event - The event to trigger
+ * @returns The blocking result if any handler blocked, otherwise undefined
  */
-export async function triggerInternalHook(event: InternalHookEvent): Promise<void> {
+export async function triggerInternalHook(event: InternalHookEvent): Promise<InternalHookResult> {
   const typeHandlers = handlers.get(event.type) ?? [];
   const specificHandlers = handlers.get(`${event.type}:${event.action}`) ?? [];
 
   const allHandlers = [...typeHandlers, ...specificHandlers];
 
   if (allHandlers.length === 0) {
-    return;
+    return undefined;
   }
 
   for (const handler of allHandlers) {
     try {
-      await handler(event);
+      const result = await handler(event);
+      if (result?.block) {
+        return result; // Short-circuit on first block
+      }
     } catch (err) {
       console.error(
         `Hook error [${event.type}:${event.action}]:`,
@@ -140,6 +157,7 @@ export async function triggerInternalHook(event: InternalHookEvent): Promise<voi
       );
     }
   }
+  return undefined;
 }
 
 /**

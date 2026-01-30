@@ -41,6 +41,7 @@ import {
   type ProviderInfo,
 } from "./model-buttons.js";
 import { buildInlineKeyboard } from "./send.js";
+import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
 
 export const registerTelegramHandlers = ({
   cfg,
@@ -673,6 +674,31 @@ export const registerTelegramHandlers = ({
       }
       if (shouldSkipUpdate(ctx)) {
         return;
+      }
+
+      // Trigger message:received hook - allows hooks to inspect and block messages
+      const sessionKey = `telegram:${accountId ?? "default"}:${msg.chat.id}`;
+      const hookEvent = createInternalHookEvent("message", "received", sessionKey, {
+        channel: "telegram",
+        senderId: msg.from?.id != null ? String(msg.from.id) : "",
+        senderUsername: msg.from?.username,
+        chatId: String(msg.chat.id),
+        chatType: msg.chat.type, // 'private', 'group', 'supergroup'
+        chatTitle: (msg.chat as { title?: string }).title,
+        text: msg.text ?? msg.caption ?? "",
+        messageId: msg.message_id,
+        replyToMessageId: msg.reply_to_message?.message_id,
+        hasMedia: Boolean(
+          msg.photo || msg.video || msg.audio || msg.voice || msg.document || msg.sticker,
+        ),
+      });
+      const hookResult = await triggerInternalHook(hookEvent);
+      if (hookResult?.block) {
+        logger?.info?.(
+          { chatId: msg.chat.id, reason: hookResult.reason },
+          `[hook] Message blocked: ${hookResult.reason ?? "no reason"}`,
+        );
+        return; // Don't process the message
       }
 
       const chatId = msg.chat.id;
