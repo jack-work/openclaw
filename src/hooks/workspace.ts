@@ -112,9 +112,17 @@ function loadHooksFromDir(params: { dir: string; source: HookSource; pluginId?: 
   const entries = fs.readdirSync(dir, { withFileTypes: true });
 
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-
     const hookDir = path.join(dir, entry.name);
+
+    // Use fs.statSync to resolve symlinks and check if target is a directory
+    // This allows hooks to be symlinked (e.g., by Nix home-manager)
+    try {
+      const resolvedStat = fs.statSync(hookDir);
+      if (!resolvedStat.isDirectory()) continue;
+    } catch {
+      // If stat fails (broken symlink, permissions), skip this entry
+      continue;
+    }
     const manifest = readHookPackageManifest(hookDir);
     const packageHooks = manifest ? resolvePackageHooks(manifest) : [];
 
